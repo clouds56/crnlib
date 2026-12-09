@@ -390,3 +390,25 @@ fn test_file() {
   let encoder = image::codecs::tga::TgaEncoder::new(f);
   encoder.encode(&raw, stride_of(width0), stride_of(height0), color_type).expect("encode tga");
 }
+
+#[test]
+fn decodes_partial_chunks_across_the_mip_chain() {
+  let input = include_bytes!("../samples/logo.crn");
+  let header = Header::parse(input).expect("parse sample");
+  let tables = header.get_table(input).expect("read tables");
+  let block_size = header.block_size();
+
+  for level in 0..usize::from(header.level_count) {
+    let (width, height) = header.get_level_info(level).expect("get mip dimensions");
+    let columns = (usize::from(width) + 3) / 4;
+    let rows = (usize::from(height) + 3) / 4;
+    let blocks = header.unpack_level(&tables, input, level).expect("unpack mip");
+    assert_eq!(blocks.len(), columns * rows * block_size, "mip {}", level);
+    // The sample has a nonzero bottom-right block at every mip level.
+    assert!(
+      blocks[blocks.len() - block_size..].iter().any(|&byte| byte != 0),
+      "mip {} lost its bottom-right block",
+      level,
+    );
+  }
+}
