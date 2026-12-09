@@ -17,6 +17,20 @@ pub trait Block: Serialize {
   }
 }
 
+fn block_offset<T: Unpack + Block>(
+  chunk: (usize, usize),
+  index: usize,
+  blocks: (usize, usize),
+) -> Option<u64> {
+  let x = chunk.0 * T::TRUNK_SIZE + index % T::TRUNK_SIZE;
+  let y = chunk.1 * T::TRUNK_SIZE + index / T::TRUNK_SIZE;
+  if x < blocks.0 && y < blocks.1 {
+    Some(((y * blocks.0 + x) * T::BLOCK_SIZE) as u64)
+  } else {
+    None
+  }
+}
+
 pub trait Unpack {
   fn unpack(tables: &Tables, codec: &mut Codec, width: u16, height: u16, face: u8) -> Result<Vec<u8>, Error>;
   fn next_tile_idx(codec: &mut Codec, encoding: &Huffman, tile_bits: &mut u32) -> Result<(usize, [usize; 4]), Error> {
@@ -54,28 +68,24 @@ impl Block for Dxt1 {
 }
 impl Unpack for Dxt1 {
   fn unpack(tables: &Tables, codec: &mut Codec, width: u16, height: u16, face: u8) -> Result<Vec<u8>, Error> {
-    let block_x = (width + 3) / 4;
-    let block_y = (height + 3) / 4;
-    let chunk_x = (block_x + 1) as usize / Self::TRUNK_SIZE;
-    let chunk_y = (block_y + 1) as usize / Self::TRUNK_SIZE;
+    let block_x = (usize::from(width) + 3) / 4;
+    let block_y = (usize::from(height) + 3) / 4;
+    let chunk_x = (block_x + Self::TRUNK_SIZE - 1) / Self::TRUNK_SIZE;
+    let chunk_y = (block_y + Self::TRUNK_SIZE - 1) / Self::TRUNK_SIZE;
 
     let mut tile_bits = 1u32;
 
     let mut color_endpoint_index = 0;
     let mut color_selector_index = 0;
 
-    let pitch = block_x as usize * Self::BLOCK_SIZE;
-
-    let mut result = vec![0u8; block_y as usize * pitch];
+    let mut result = vec![0u8; block_x * block_y * Self::BLOCK_SIZE];
     let mut cursor = std::io::Cursor::new(&mut result[..]);
 
     for _f in 0..face {
       // let mut row = Vec::new();
       for y in 0..chunk_y {
-        let skip_y = y == (chunk_y - 1) && block_y & 1 == 1;
         let xrange: Box<dyn Iterator<Item=_>> = if y & 1 == 1 { Box::new((0..chunk_x).rev()) } else { Box::new(0..chunk_x) };
         for x in xrange {
-          let skip_x = block_x & 1 == 1 && x == (chunk_x - 1);
           let mut color_endpoints = [(0, 0); 4];
 
           let (tiles_count, tiles) = Self::next_tile_idx(codec, &tables.chunk_encoding, &mut tile_bits)?;
@@ -87,12 +97,9 @@ impl Unpack for Dxt1 {
             let color_selector = tables.color_selector()?.next(codec, &mut color_selector_index).context("read color_selector_delta")?;
 
             // println!("{:x?}", (delta0, delta1, alpha_selector_index, color_selector_index, tables.color_selectors[color_selector_index]));
-            if !skip_x && !skip_y {
-              if i % Self::TRUNK_SIZE == 0 {
-                let pos = (y * Self::TRUNK_SIZE + i / Self::TRUNK_SIZE) * pitch + x * Self::BLOCK_SIZE * Self::TRUNK_SIZE;
-                // println!("seek {}x{} + {} => {:x}", x, y, i, pos);
-                cursor.seek(std::io::SeekFrom::Start(pos as _)).expect("seek");
-              }
+            // Even out-of-bounds blocks consume selectors from the CRN stream.
+            if let Some(offset) = block_offset::<Self>((x, y), i, (block_x, block_y)) {
+              cursor.set_position(offset);
               Dxt1 {
                 color_endpoint: color_endpoints[tile],
                 color_selector,
@@ -121,10 +128,10 @@ impl Block for Dxt5 {
 }
 impl Unpack for Dxt5 {
   fn unpack(tables: &Tables, codec: &mut Codec, width: u16, height: u16, face: u8) -> Result<Vec<u8>, Error> {
-    let block_x = (width + 3) / 4;
-    let block_y = (height + 3) / 4;
-    let chunk_x = (block_x + 1) as usize / Self::TRUNK_SIZE;
-    let chunk_y = (block_y + 1) as usize / Self::TRUNK_SIZE;
+    let block_x = (usize::from(width) + 3) / 4;
+    let block_y = (usize::from(height) + 3) / 4;
+    let chunk_x = (block_x + Self::TRUNK_SIZE - 1) / Self::TRUNK_SIZE;
+    let chunk_y = (block_y + Self::TRUNK_SIZE - 1) / Self::TRUNK_SIZE;
 
     let mut tile_bits = 1u32;
 
@@ -133,18 +140,14 @@ impl Unpack for Dxt5 {
     let mut alpha_endpoint_index = 0;
     let mut alpha_selector_index = 0;
 
-    let pitch = block_x as usize * Self::BLOCK_SIZE;
-
-    let mut result = vec![0u8; block_y as usize * pitch];
+    let mut result = vec![0u8; block_x * block_y * Self::BLOCK_SIZE];
     let mut cursor = std::io::Cursor::new(&mut result[..]);
 
     for _f in 0..face {
       // let mut row = Vec::new();
       for y in 0..chunk_y {
-        let skip_y = y == (chunk_y - 1) && block_y & 1 == 1;
         let xrange: Box<dyn Iterator<Item=_>> = if y & 1 == 1 { Box::new((0..chunk_x).rev()) } else { Box::new(0..chunk_x) };
         for x in xrange {
-          let skip_x = block_x & 1 == 1 && x == (chunk_x - 1);
           let mut color_endpoints = [(0, 0); 4];
           let mut alpha_endpoints = [(0, 0); 4];
 
@@ -164,12 +167,9 @@ impl Unpack for Dxt5 {
             let color_selector = tables.color_selector()?.next(codec, &mut color_selector_index).context("read color_selector_delta")?;
 
             // println!("{:x?}", (delta0, delta1, alpha_selector_index, color_selector_index, tables.color_selectors[color_selector_index]));
-            if !skip_x && !skip_y {
-              if i % Self::TRUNK_SIZE == 0 {
-                let pos = (y * Self::TRUNK_SIZE + i / Self::TRUNK_SIZE) * pitch + x * Self::BLOCK_SIZE * Self::TRUNK_SIZE;
-                // println!("seek {}x{} + {} => {:x}", x, y, i, pos);
-                cursor.seek(std::io::SeekFrom::Start(pos as _)).expect("seek");
-              }
+            // Even out-of-bounds blocks consume selectors from the CRN stream.
+            if let Some(offset) = block_offset::<Self>((x, y), i, (block_x, block_y)) {
+              cursor.set_position(offset);
               Dxt5 {
                 alpha_endpoint: alpha_endpoints[tile],
                 alpha_selector,
@@ -198,28 +198,24 @@ impl Block for Dxt5A {
 }
 impl Unpack for Dxt5A {
   fn unpack(tables: &Tables, codec: &mut Codec, width: u16, height: u16, face: u8) -> Result<Vec<u8>, Error> {
-    let block_x = (width + 3) / 4;
-    let block_y = (height + 3) / 4;
-    let chunk_x = (block_x + 1) as usize / Self::TRUNK_SIZE;
-    let chunk_y = (block_y + 1) as usize / Self::TRUNK_SIZE;
+    let block_x = (usize::from(width) + 3) / 4;
+    let block_y = (usize::from(height) + 3) / 4;
+    let chunk_x = (block_x + Self::TRUNK_SIZE - 1) / Self::TRUNK_SIZE;
+    let chunk_y = (block_y + Self::TRUNK_SIZE - 1) / Self::TRUNK_SIZE;
 
     let mut tile_bits = 1u32;
 
     let mut alpha_endpoint_index = 0;
     let mut alpha_selector_index = 0;
 
-    let pitch = block_x as usize * Self::BLOCK_SIZE;
-
-    let mut result = vec![0u8; block_y as usize * pitch];
+    let mut result = vec![0u8; block_x * block_y * Self::BLOCK_SIZE];
     let mut cursor = std::io::Cursor::new(&mut result[..]);
 
     for _f in 0..face {
       // let mut row = Vec::new();
       for y in 0..chunk_y {
-        let skip_y = y == (chunk_y - 1) && block_y & 1 == 1;
         let xrange: Box<dyn Iterator<Item=_>> = if y & 1 == 1 { Box::new((0..chunk_x).rev()) } else { Box::new(0..chunk_x) };
         for x in xrange {
-          let skip_x = block_x & 1 == 1 && x == (chunk_x - 1);
           let mut alpha_endpoints = [(0, 0); 4];
 
           let (tiles_count, tiles) = Self::next_tile_idx(codec, &tables.chunk_encoding, &mut tile_bits)?;
@@ -231,12 +227,9 @@ impl Unpack for Dxt5A {
             let alpha_selector = tables.alpha_selector()?.next(codec, &mut alpha_selector_index).context("read alpha_selector_delta")?;
 
             // println!("{:x?}", (delta0, delta1, alpha_selector_index, color_selector_index, tables.color_selectors[color_selector_index]));
-            if !skip_x && !skip_y {
-              if i % Self::TRUNK_SIZE == 0 {
-                let pos = (y * Self::TRUNK_SIZE + i / Self::TRUNK_SIZE) * pitch + x * Self::BLOCK_SIZE * Self::TRUNK_SIZE;
-                // println!("seek {}x{} + {} => {:x}", x, y, i, pos);
-                cursor.seek(std::io::SeekFrom::Start(pos as _)).expect("seek");
-              }
+            // Even out-of-bounds blocks consume selectors from the CRN stream.
+            if let Some(offset) = block_offset::<Self>((x, y), i, (block_x, block_y)) {
+              cursor.set_position(offset);
               Dxt5A {
                 alpha_endpoint: alpha_endpoints[tile],
                 alpha_selector,
@@ -265,10 +258,10 @@ impl Block for Dxn {
 }
 impl Unpack for Dxn {
   fn unpack(tables: &Tables, codec: &mut Codec, width: u16, height: u16, face: u8) -> Result<Vec<u8>, Error> {
-    let block_x = (width + 3) / 4;
-    let block_y = (height + 3) / 4;
-    let chunk_x = (block_x + 1) as usize / Self::TRUNK_SIZE;
-    let chunk_y = (block_y + 1) as usize / Self::TRUNK_SIZE;
+    let block_x = (usize::from(width) + 3) / 4;
+    let block_y = (usize::from(height) + 3) / 4;
+    let chunk_x = (block_x + Self::TRUNK_SIZE - 1) / Self::TRUNK_SIZE;
+    let chunk_y = (block_y + Self::TRUNK_SIZE - 1) / Self::TRUNK_SIZE;
 
     let mut tile_bits = 1u32;
 
@@ -277,18 +270,14 @@ impl Unpack for Dxn {
     let mut alpha1_endpoint_index = 0;
     let mut alpha1_selector_index = 0;
 
-    let pitch = block_x as usize * Self::BLOCK_SIZE;
-
-    let mut result = vec![0u8; block_y as usize * pitch];
+    let mut result = vec![0u8; block_x * block_y * Self::BLOCK_SIZE];
     let mut cursor = std::io::Cursor::new(&mut result[..]);
 
     for _f in 0..face {
       // let mut row = Vec::new();
       for y in 0..chunk_y {
-        let skip_y = y == (chunk_y - 1) && block_y & 1 == 1;
         let xrange: Box<dyn Iterator<Item=_>> = if y & 1 == 1 { Box::new((0..chunk_x).rev()) } else { Box::new(0..chunk_x) };
         for x in xrange {
-          let skip_x = block_x & 1 == 1 && x == (chunk_x - 1);
           let mut alpha0_endpoints = [(0, 0); 4];
           let mut alpha1_endpoints = [(0, 0); 4];
 
@@ -305,12 +294,9 @@ impl Unpack for Dxn {
             let alpha1_selector = tables.alpha_selector()?.next(codec, &mut alpha1_selector_index).context("read alpha1_selector_delta")?;
 
             // println!("{:x?}", (delta0, delta1, alpha_selector_index, color_selector_index, tables.color_selectors[color_selector_index]));
-            if !skip_x && !skip_y {
-              if i % Self::TRUNK_SIZE == 0 {
-                let pos = (y * Self::TRUNK_SIZE + i / Self::TRUNK_SIZE) * pitch + x * Self::BLOCK_SIZE * Self::TRUNK_SIZE;
-                // println!("seek {}x{} + {} => {:x}", x, y, i, pos);
-                cursor.seek(std::io::SeekFrom::Start(pos as _)).expect("seek");
-              }
+            // Even out-of-bounds blocks consume selectors from the CRN stream.
+            if let Some(offset) = block_offset::<Self>((x, y), i, (block_x, block_y)) {
+              cursor.set_position(offset);
               Dxn {
                 alpha0_endpoint: alpha0_endpoints[tile],
                 alpha0_selector,
