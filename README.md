@@ -1,58 +1,60 @@
-crnlib
-========
+# crnlib
+
 [![crates.io](https://img.shields.io/crates/v/crnlib.svg)](https://crates.io/crates/crnlib)
-[![Documentation](https://docs.rs/crnlib/badge.svg)](https://docs.rs/crnlib)
-[![Build Status](https://github.com/clouds56/crnlib/workflows/Rust/badge.svg)](https://github.com/clouds56/crnlib/actions)
+[![Documentation](https://docs.rs/crnlib/badge.svg)](https://docs.rs/crnlib/latest/crnlib/)
+[![Build Status](https://github.com/clouds56/crnlib/actions/workflows/rust.yml/badge.svg)](https://github.com/clouds56/crnlib/actions/workflows/rust.yml)
 
+`crnlib` is a Rust library for unpacking `.crn` textures into block-compressed mip levels. It is a port of the [Crunch texture decoder](https://github.com/BinomialLLC/crunch).
 
-This is a port from [crunch/crnlib](https://github.com/BinomialLLC/crunch), the license could be found at the end of file.
+Supported formats include DXT1, DXT5 and its swizzled variants, DXT5A, and DXN in XY and YX channel order.
 
-Feel free to open a issue about usage and/or features to make it better to use. Now (Jan 2021) it still works well for my specific usage.
+## Usage
 
-Usage
-========
-```rust
-use std::io::prelude::*;
-let sample = "samples/test.crn";
-let mut file = std::fs::File::open(sample).expect("open sample crn file");
-let mut buffer = Vec::new();
+Add the dependency to a Cargo project.
 
-let header = Header::parse(&buffer).expect("parse");
-
-let tables = header.get_table(&buffer).expect("read table");
-let level0 = header.unpack_level(&tables, &buffer, 0).expect("unpack");
-
-// level0 contains DXT encoded image content, which could be read by image
-use image::ImageDecoder;
-let (width0, height0) = header.get_level_info(0).expect("get level info");
-let variant = match header.format {
-  Format::Dxt1 => image::dxt::DXTVariant::DXT1,
-  Format::Dxt3 => image::dxt::DXTVariant::DXT3,
-  Format::Dxt5 => image::dxt::DXTVariant::DXT5,
-  format => unimplemented!("image does not support format {:?}", format),
-};
-let decoder = image::dxt::DxtDecoder::new(std::io::Cursor::new(&level0), width0 as u32, height0 as u32, variant).expect("new image");
-let mut raw = vec![0; decoder.total_bytes() as usize];
-let color_type = decoder.color_type();
-decoder.read_image(&mut raw).expect("decode dxt");
-let f = std::fs::File::create(std::path::Path::new(sample).with_extension("tga")).expect("create sample tga file");
-let encoder = image::tga::TgaEncoder::new(f);
-encoder.encode(&raw, width0 as u32, height0 as u32, color_type).expect("encode tga");
+```sh
+cargo add crnlib
 ```
 
-Document of Table
-========
-* Any table contains 2 huffman tree
-    * 14 bit of max_symbol_count of second tree
-    * "symbol_count" of first temporary tree, the symbol was reordered as `[ShortZero, LongZero, ShortRepeat, LongRepeat, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15, 16]`.
-    * temporary one has Key `0..=16` as well as `ShortZero, LongZero, ShortRepeat, LongRepeat` which come with a parameter with `3, 7, 2, 6` bits.
-    * the depth array (of length max_symbol_count) of second one is encoded using first one.
-* A huffman tree is stored using symbol_depth.
-    * symbol_depth means length of code in bits.
-    * the Code is assign to Key from small depth to large, then follow the ord of Key.
+Place a CRN texture at `texture.crn` and run the example to unpack its full-resolution mip level.
 
-License of Crunch
-========
+```rust
+use crnlib::Header;
+use std::{error::Error, fs};
+
+fn main() -> Result<(), Box<dyn Error>> {
+  let input = fs::read("texture.crn")?;
+  let header = Header::parse(&input)?;
+  if !header.check_crc(&input) {
+    return Err("CRN checksum mismatch".into());
+  }
+
+  let tables = header.get_table(&input)?;
+  let mip = 0;
+  let (width, height) = header.get_level_info(mip).ok_or("missing mip level")?;
+  let blocks = header.unpack_level(&tables, &input, mip)?;
+
+  println!("{width}x{height} {:?}, {} bytes", header.format, blocks.len());
+  Ok(())
+}
+```
+
+Reuse `tables` to unpack other mip levels. The returned bytes are compressed texture blocks. Use the format reported by the header when uploading them to a GPU or decoding them into pixels.
+
+## Huffman table encoding
+
+A table starts with a 14-bit symbol count for the main tree. For a nonempty table, a 5-bit count gives the number of 3-bit code lengths for a temporary Huffman tree, read in this order.
+
+```text
+ShortZero, LongZero, ShortRepeat, LongRepeat, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15, 16
+```
+
+The temporary tree decodes the main tree's code lengths. Symbols `0..=16` give a length directly. `ShortZero` and `LongZero` encode runs of zeros with 3 and 7 extra bits. `ShortRepeat` and `LongRepeat` repeat the previous length with 2 and 6 extra bits. Canonical Huffman codes are assigned in order of increasing code length, then by symbol value.
+
+## License
+
+The Rust port is licensed under MIT. The original Crunch license and attribution terms are reproduced below. [MIT license](LICENSE-MIT) · [Crunch license](LICENSE-ZLIB)
+
 ```
 crunch/crnlib uses a modified ZLIB license. Specifically, it's the same as zlib except that
 public credits for using the library are *required*.
